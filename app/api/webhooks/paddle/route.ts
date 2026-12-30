@@ -1,3 +1,4 @@
+
 import { NextRequest, NextResponse } from "next/server";
 import { Environment, Paddle } from "@paddle/paddle-node-sdk";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -16,14 +17,12 @@ const paddle = apiKey
   ? new Paddle(apiKey, { environment })
   : null;
 
-type JsonObject = Record<string, unknown>;
+type JsonObject = Record<string, any>;
 
 function asObject(value: unknown): JsonObject {
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    return value as JsonObject;
-  }
-
-  return {};
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as JsonObject)
+    : {};
 }
 
 function asString(value: unknown): string | null {
@@ -32,8 +31,17 @@ function asString(value: unknown): string | null {
     : null;
 }
 
+// Supports both Paddle SDK camelCase and raw API snake_case.
+function field(
+  object: JsonObject,
+  camel: string,
+  snake: string,
+): any {
+  return object[camel] ?? object[snake];
+}
+
 function getCustomData(data: JsonObject): JsonObject {
-  return asObject(data.custom_data);
+  return asObject(field(data, "customData", "custom_data"));
 }
 
 function getPriceId(data: JsonObject): string | null {
@@ -46,7 +54,6 @@ function getPriceId(data: JsonObject): string | null {
 
 async function saveSubscription(
   eventId: string,
-  eventType: string,
   data: JsonObject,
 ) {
   const subscriptionId = asString(data.id);
@@ -60,12 +67,14 @@ async function saveSubscription(
   let userId = asString(customData.user_id);
   let planId = asString(customData.plan_id);
 
-  // Preserve the existing account association if custom_data is absent.
-  const { data: existing } = await supabaseAdmin
-    .from("subscriptions")
-    .select("user_id, plan_id")
-    .eq("paddle_subscription_id", subscriptionId)
-    .maybeSingle();
+  const { data: existing, error: existingError } =
+    await supabaseAdmin
+      .from("subscriptions")
+      .select("user_id, plan_id")
+      .eq("paddle_subscription_id", subscriptionId)
+      .maybeSingle();
+
+  if (existingError) throw existingError;
 
   userId = userId ?? existing?.user_id ?? null;
   planId = planId ?? existing?.plan_id ?? null;
@@ -74,12 +83,14 @@ async function saveSubscription(
     const priceId = getPriceId(data);
 
     if (priceId) {
-      const { data: plan } = await supabaseAdmin
+      const { data: plan, error } = await supabaseAdmin
         .from("plans")
         .select("id")
         .eq("paddle_price_id", priceId)
         .eq("is_active", true)
         .maybeSingle();
+
+      if (error) throw error;
 
       planId = plan?.id ?? null;
     }
@@ -91,8 +102,13 @@ async function saveSubscription(
     );
   }
 
-  const currentPeriod = asObject(data.current_billing_period);
-  const scheduledChange = asObject(data.scheduled_change);
+  const currentPeriod = asObject(
+    field(data, "currentBillingPeriod", "current_billing_period"),
+  );
+
+  const scheduledChange = asObject(
+    field(data, "scheduledChange", "scheduled_change"),
+  );
 
   const status = asString(data.status) ?? "active";
 
@@ -110,22 +126,25 @@ async function saveSubscription(
     throw new Error(`Unsupported subscription status: ${status}`);
   }
 
+  const updatedAt =
+    asString(field(data, "updatedAt", "updated_at")) ??
+    new Date().toISOString();
+
   const subscriptionRow = {
     user_id: userId,
     plan_id: planId,
     paddle_subscription_id: subscriptionId,
     status,
     current_period_start:
-      asString(currentPeriod.starts_at),
+      asString(field(currentPeriod, "startsAt", "starts_at")),
     current_period_end:
-      asString(currentPeriod.ends_at),
-    cancel_at_period_end:
-      scheduledChange.action === "cancel",
+      asString(field(currentPeriod, "endsAt", "ends_at")),
+    cancel_at_period_end: scheduledChange.action === "cancel",
     canceled_at:
       status === "canceled"
-        ? asString(data.updated_at) ?? new Date().toISOString()
+        ? updatedAt
         : null,
-    updated_at: new Date().toISOString(),
+    updated_at: updatedAt,
   };
 
   const { error } = await supabaseAdmin
@@ -134,11 +153,9 @@ async function saveSubscription(
       onConflict: "paddle_subscription_id",
     });
 
-  if (error) {
-    throw error;
-  }
+  if (error) throw error;
 
-  const { error: eventUpdateError } = await supabaseAdmin
+  const { error: eventError } = await supabaseAdmin
     .from("webhook_events")
     .update({
       processing_status: "processed",
@@ -147,9 +164,7 @@ async function saveSubscription(
     })
     .eq("event_id", eventId);
 
-  if (eventUpdateError) {
-    throw eventUpdateError;
-  }
+  if (eventError) throw eventError;
 }
 
 async function processTransaction(
@@ -160,14 +175,34 @@ async function processTransaction(
 ) {
   const customData = getCustomData(data);
 
-  const userId = asString(customData.user_id);
-  const planId = asString(customData.plan_id);
   const transactionId = asString(data.id);
-  const currency = asString(data.currency_code);
+  const currency = asString(
+    field(data, "currencyCode", "currency_code"),
+  );
+
+  let userId = asString(customData.user_id);
+  let planId = asString(customData.plan_id);
+
+  // Recover the plan from the Paddle price if necessary.
+  const priceId = getPriceId(data);
+
+  if (!planId && priceId) {
+    const { data: planByPrice, error } = await supabaseAdmin
+      .from("plans")
+      .select("id")
+      .eq("paddle_price_id", priceId)
+      .eq("is_active", true)
+      .maybeSingle();
+
+    if (error) throw error;
+
+    planId = planByPrice?.id ?? null;
+  }
 
   const details = asObject(data.details);
   const totals = asObject(details.totals);
-  const amountValue = totals.total;
+
+  const amountValue = field(totals, "total", "total");
 
   const amount =
     typeof amountValue === "string" ||
@@ -184,14 +219,13 @@ async function processTransaction(
     amount < 0
   ) {
     throw new Error(
-      "Transaction is missing valid payment or account information.",
+      "Transaction is missing valid user, plan, amount, or currency information.",
     );
   }
 
-  // The current SQL payment function supports Pro and Premium only.
   const { data: plan, error: planError } = await supabaseAdmin
     .from("plans")
-    .select("id, code")
+    .select("id, code, is_active")
     .eq("id", planId)
     .eq("is_active", true)
     .single();
@@ -202,11 +236,11 @@ async function processTransaction(
 
   if (plan.code !== "pro" && plan.code !== "premium") {
     throw new Error(
-      "The current payment SQL function supports Pro and Premium only. Ad-Free needs its own fulfillment logic.",
+      `Unsupported transaction plan for credit fulfillment: ${plan.code}`,
     );
   }
 
-  const { error } = await supabaseAdmin.rpc(
+  const { error: rpcError } = await supabaseAdmin.rpc(
     "process_paddle_payment",
     {
       p_event_id: eventId,
@@ -220,29 +254,29 @@ async function processTransaction(
     },
   );
 
-  if (error) {
-    throw error;
-  }
+  if (rpcError) throw rpcError;
 
-  // Attach the transaction to its subscription when Paddle provides one.
-  const subscriptionId = asString(data.subscription_id);
+  const subscriptionId = asString(
+    field(data, "subscriptionId", "subscription_id"),
+  );
 
   if (subscriptionId) {
-    const { data: subscription } = await supabaseAdmin
-      .from("subscriptions")
-      .select("id")
-      .eq("paddle_subscription_id", subscriptionId)
-      .maybeSingle();
+    const { data: subscription, error: subscriptionError } =
+      await supabaseAdmin
+        .from("subscriptions")
+        .select("id")
+        .eq("paddle_subscription_id", subscriptionId)
+        .maybeSingle();
+
+    if (subscriptionError) throw subscriptionError;
 
     if (subscription?.id) {
-      const { error: paymentUpdateError } = await supabaseAdmin
+      const { error: paymentError } = await supabaseAdmin
         .from("payments")
         .update({ subscription_id: subscription.id })
         .eq("paddle_transaction_id", transactionId);
 
-      if (paymentUpdateError) {
-        throw paymentUpdateError;
-      }
+      if (paymentError) throw paymentError;
     }
   }
 }
@@ -259,7 +293,8 @@ export async function POST(request: NextRequest) {
     }
 
     const rawBody = await request.text();
-    const signature = request.headers.get("Paddle-Signature") ?? "";
+    const signature =
+      request.headers.get("Paddle-Signature") ?? "";
 
     if (!signature || !rawBody) {
       return NextResponse.json(
@@ -287,9 +322,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const eventId = asString(event.eventId);
-    const eventType = asString(event.eventType);
-    const occurredAt = asString(event.occurredAt);
+    const eventId = asString(
+      field(event, "eventId", "event_id"),
+    );
+
+    const eventType = asString(
+      field(event, "eventType", "event_type"),
+    );
+
+    const occurredAt = asString(
+      field(event, "occurredAt", "occurred_at"),
+    );
+
     const data = asObject(event.data);
 
     if (!eventId || !eventType) {
@@ -344,21 +388,21 @@ export async function POST(request: NextRequest) {
         });
       }
 
-      if (insertError) {
-        throw insertError;
-      }
+      if (insertError) throw insertError;
 
       try {
-        await saveSubscription(eventId, eventType, data);
+        await saveSubscription(eventId, data);
       } catch (error) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Subscription processing failed.";
+
         await supabaseAdmin
           .from("webhook_events")
           .update({
             processing_status: "failed",
-            error_message:
-              error instanceof Error
-                ? error.message.slice(0, 1000)
-                : "Subscription processing failed.",
+            error_message: message.slice(0, 1000),
           })
           .eq("event_id", eventId);
 
@@ -373,7 +417,6 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Acknowledge events that this application does not need.
     return NextResponse.json({
       success: true,
       ignored: true,
