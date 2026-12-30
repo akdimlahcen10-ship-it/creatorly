@@ -14,6 +14,13 @@ type Tool = {
   isNew?: boolean;
 };
 
+type CreatorProfile = {
+  email: string;
+  credits: number;
+  free_trial_used: boolean;
+  created_at: string;
+};
+
 const TOOLS: Tool[] = [
   {
     id: "video-downloader",
@@ -74,7 +81,22 @@ export default function HomePage() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [authLoading, setAuthLoading] = useState(true);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [profile, setProfile] = useState<CreatorProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [welcomeChecked, setWelcomeChecked] = useState(false);
+  const [showWelcome, setShowWelcome] = useState(false);
   const supabase = useMemo(() => createClient(), []);
+
+  useEffect(() => {
+    const hasVisited = window.localStorage.getItem("creatorly-welcome-seen-v2");
+    setShowWelcome(hasVisited !== "true");
+    setWelcomeChecked(true);
+  }, []);
+
+  const handleGetStarted = () => {
+    window.localStorage.setItem("creatorly-welcome-seen-v2", "true");
+    window.location.href = "/auth";
+  };
 
   const visibleTools = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -126,6 +148,31 @@ export default function HomePage() {
   useEffect(() => {
     let mounted = true;
 
+    const loadProfile = async (userId: string) => {
+      setProfileLoading(true);
+
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("email, credits, free_trial_used, created_at")
+        .eq("id", userId)
+        .single();
+
+      if (!mounted) return;
+
+      if (error || !data) {
+        setProfile(null);
+      } else {
+        setProfile({
+          email: data.email ?? "",
+          credits: Number(data.credits ?? 0),
+          free_trial_used: Boolean(data.free_trial_used),
+          created_at: data.created_at ?? "",
+        });
+      }
+
+      setProfileLoading(false);
+    };
+
     const checkSession = async () => {
       const {
         data: { user },
@@ -134,8 +181,16 @@ export default function HomePage() {
 
       if (!mounted) return;
 
-      setIsAuthenticated(!error && !!user);
+      const authenticated = !error && !!user;
+      setIsAuthenticated(authenticated);
       setAuthLoading(false);
+
+      if (authenticated && user) {
+        await loadProfile(user.id);
+      } else {
+        setProfile(null);
+        setProfileLoading(false);
+      }
     };
 
     checkSession();
@@ -145,9 +200,18 @@ export default function HomePage() {
     } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!mounted) return;
 
-      setIsAuthenticated(!!session?.user);
-      setAuthLoading(false);
+      const user = session?.user;
+      setIsAuthenticated(!!user);
       setAccountMenuOpen(false);
+
+      if (user) {
+        void loadProfile(user.id);
+      } else {
+        setProfile(null);
+        setProfileLoading(false);
+      }
+
+      setAuthLoading(false);
     });
 
     return () => {
@@ -161,6 +225,285 @@ export default function HomePage() {
     setAccountMenuOpen(false);
   };
   const currentYear = new Date().getFullYear();
+
+  if (!welcomeChecked) {
+    return (
+      <main
+        aria-label="Loading Creatorly"
+        style={{
+          minHeight: "100svh",
+          display: "grid",
+          placeItems: "center",
+          background: "#090910",
+          color: "#f7f6fb",
+        }}
+      >
+        <span style={{ color: "#d8ff35", fontSize: "13px", letterSpacing: "0.18em" }}>
+          CREATORLY
+        </span>
+      </main>
+    );
+  }
+
+  if (showWelcome) {
+    return (
+      <main
+        className="creatorly-welcome"
+        style={{
+          position: "relative",
+          isolation: "isolate",
+          minHeight: "100svh",
+          overflow: "hidden",
+          display: "flex",
+          flexDirection: "column",
+          background:
+            "radial-gradient(ellipse at 78% 38%, rgba(137, 72, 205, 0.22), transparent 34%), radial-gradient(ellipse at 12% 88%, rgba(216,255,53,0.08), transparent 30%), #090910",
+          color: "#f7f6fb",
+          padding: "clamp(22px, 5vw, 64px)",
+        }}
+      >
+        <div
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            width: "min(58vw, 680px)",
+            aspectRatio: "1",
+            borderRadius: "50%",
+            border: "1px solid rgba(210,164,255,0.12)",
+            right: "-13%",
+            top: "12%",
+            boxShadow:
+              "0 0 100px rgba(168,85,247,0.12), inset 0 0 100px rgba(168,85,247,0.06)",
+            zIndex: -1,
+          }}
+        />
+        <header
+          style={{
+            width: "100%",
+            maxWidth: "1320px",
+            margin: "0 auto",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+          }}
+        >
+          <a
+            href="#welcome"
+            aria-label="Creatorly"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "11px",
+              color: "#f7f6fb",
+              textDecoration: "none",
+              fontSize: "15px",
+              fontWeight: 800,
+              letterSpacing: "0.13em",
+            }}
+          >
+            <span
+              aria-hidden="true"
+              style={{
+                width: "31px",
+                height: "31px",
+                display: "inline-block",
+                borderRadius: "10px",
+                border: "1px solid rgba(216,255,53,0.5)",
+                background:
+                  "linear-gradient(145deg, rgba(216,255,53,0.22), rgba(168,85,247,0.22))",
+                boxShadow: "0 0 25px rgba(216,255,53,0.08)",
+              }}
+            />
+            CREATORLY
+          </a>
+          <span
+            style={{
+              color: "rgba(247,246,251,0.48)",
+              fontSize: "11px",
+              letterSpacing: "0.16em",
+            }}
+          >
+            THE CREATOR TOOLKIT
+          </span>
+        </header>
+
+        <section
+          id="welcome"
+          style={{
+            width: "100%",
+            maxWidth: "1320px",
+            flex: 1,
+            margin: "0 auto",
+            display: "grid",
+            gridTemplateColumns: "minmax(0, 1.05fr) minmax(280px, 0.95fr)",
+            alignItems: "center",
+            gap: "clamp(30px, 7vw, 100px)",
+            padding: "clamp(65px, 10vh, 120px) 0",
+          }}
+        >
+          <div style={{ maxWidth: "650px" }}>
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "9px",
+                padding: "9px 13px",
+                border: "1px solid rgba(216,255,53,0.2)",
+                borderRadius: "999px",
+                background: "rgba(216,255,53,0.055)",
+                color: "#d8ff35",
+                fontSize: "11px",
+                fontWeight: 750,
+                letterSpacing: "0.14em",
+              }}
+            >
+              <span aria-hidden="true">✦</span>
+              YOUR CREATIVE SPACE STARTS HERE
+            </div>
+
+            <h1
+              style={{
+                margin: "28px 0 20px",
+                fontSize: "clamp(48px, 7.4vw, 94px)",
+                lineHeight: 0.99,
+                letterSpacing: "-0.075em",
+                fontWeight: 800,
+              }}
+            >
+              Create more.
+              <br />
+              <span
+                style={{
+                  background: "linear-gradient(95deg, #d8ff35 5%, #c5a0ff 75%)",
+                  WebkitBackgroundClip: "text",
+                  backgroundClip: "text",
+                  color: "transparent",
+                }}
+              >
+                Do more.
+              </span>
+            </h1>
+
+            <p
+              style={{
+                maxWidth: "520px",
+                margin: "0",
+                color: "#a5a2b4",
+                fontSize: "clamp(15px, 1.5vw, 18px)",
+                lineHeight: 1.8,
+              }}
+            >
+              Everything you need to create, refine and share better content.
+              Discover powerful tools built to keep your creative workflow moving.
+            </p>
+
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: "17px",
+                marginTop: "35px",
+              }}
+            >
+              <button
+                type="button"
+                onClick={handleGetStarted}
+                style={{
+                  minHeight: "56px",
+                  padding: "0 27px",
+                  border: "1px solid #d8ff35",
+                  borderRadius: "12px",
+                  background: "#d8ff35",
+                  color: "#10110a",
+                  fontSize: "14px",
+                  fontWeight: 800,
+                  cursor: "pointer",
+                  boxShadow: "0 10px 36px rgba(216,255,53,0.14)",
+                }}
+              >
+                Get Started <span aria-hidden="true" style={{ marginLeft: "12px" }}>↗</span>
+              </button>
+              <span style={{ color: "rgba(247,246,251,0.48)", fontSize: "12px" }}>
+                Your next idea starts here.
+              </span>
+            </div>
+          </div>
+
+          <div
+            aria-hidden="true"
+            style={{
+              position: "relative",
+              minHeight: "clamp(300px, 40vw, 540px)",
+              display: "grid",
+              placeItems: "center",
+              marginLeft: "-4%",
+            }}
+          >
+            <div
+              style={{
+                position: "absolute",
+                width: "min(110%, 620px)",
+                aspectRatio: "1",
+                borderRadius: "50%",
+                background:
+                  "radial-gradient(circle, rgba(168,85,247,0.22), rgba(168,85,247,0.06) 48%, transparent 72%)",
+                filter: "blur(12px)",
+              }}
+            />
+            <img
+              src="/creatorly/creatorly-welcome-hero.png"
+              alt="A glowing laptop displaying a creative studio, surrounded by video, image and AI tool icons"
+              width="1536"
+              height="1024"
+              fetchPriority="high"
+              style={{
+                position: "relative",
+                display: "block",
+                width: "min(116%, 690px)",
+                maxWidth: "none",
+                height: "auto",
+                objectFit: "contain",
+                filter:
+                  "drop-shadow(0 28px 55px rgba(0,0,0,0.42)) drop-shadow(0 0 35px rgba(168,85,247,0.16))",
+                transform: "translateX(1%)",
+              }}
+            />
+          </div>
+        </section>
+
+        <footer
+          style={{
+            width: "100%",
+            maxWidth: "1320px",
+            margin: "0 auto",
+            display: "flex",
+            justifyContent: "space-between",
+            gap: "15px",
+            flexWrap: "wrap",
+            color: "rgba(247,246,251,0.38)",
+            fontSize: "11px",
+            letterSpacing: "0.04em",
+          }}
+        >
+          <span>© {new Date().getFullYear()} CREATORLY</span>
+          <span>TOOLS THAT MOVE IDEAS FORWARD</span>
+        </footer>
+        <style jsx>{`
+          @media (max-width: 760px) {
+            .creatorly-welcome section {
+              grid-template-columns: minmax(0, 1fr) !important;
+              padding-top: 62px !important;
+              padding-bottom: 54px !important;
+            }
+            .creatorly-welcome section > div:last-child {
+              min-height: 300px !important;
+            }
+          }
+        `}</style>
+      </main>
+    );
+  }
 
   return (
     <>
@@ -276,7 +619,7 @@ export default function HomePage() {
                     }}
                   >
                     <a
-                      href="/dashboard"
+                      href="/#creator-workspace"
                       role="menuitem"
                       onClick={closeMenu}
                       style={{
@@ -290,7 +633,7 @@ export default function HomePage() {
                       }}
                     >
                       <span style={{ marginRight: "10px" }}>◈</span>
-                      Dashboard
+                      Creator Workspace
                     </a>
 
                     <div
@@ -451,6 +794,176 @@ export default function HomePage() {
             </span>
           </div>
         </section>
+
+        {isAuthenticated && (
+          <section
+            className="container"
+            id="creator-workspace"
+            aria-labelledby="creator-workspace-title"
+            style={{ paddingTop: "34px", paddingBottom: "54px" }}
+          >
+            <div
+              style={{
+                position: "relative",
+                overflow: "hidden",
+                padding: "clamp(22px, 4vw, 38px)",
+                borderRadius: "26px",
+                border: "1px solid rgba(216,255,53,0.18)",
+                background:
+                  "radial-gradient(circle at 100% 0%, rgba(168,85,247,0.16), transparent 34%), linear-gradient(135deg, rgba(25,24,39,0.98), rgba(15,15,24,0.98))",
+                boxShadow: "0 24px 70px rgba(0,0,0,0.22)",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: "18px",
+                  marginBottom: "27px",
+                }}
+              >
+                <div>
+                  <div className="eyebrow section-eyebrow">
+                    <span className="eyebrow-spark">✦</span>
+                    YOUR CREATIVE SPACE
+                  </div>
+                  <h2
+                    id="creator-workspace-title"
+                    style={{
+                      margin: "10px 0 7px",
+                      fontSize: "clamp(25px, 3vw, 36px)",
+                      letterSpacing: "-0.045em",
+                    }}
+                  >
+                    Welcome back<span>.</span>
+                  </h2>
+                  <p style={{ margin: 0, color: "var(--muted)" }}>
+                    Your tools and account details, all in one place.
+                  </p>
+                </div>
+
+                <a className="button button-lime" href="#tools">
+                  Open a tool <span aria-hidden="true">↗</span>
+                </a>
+              </div>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 220px), 1fr))",
+                  gap: "14px",
+                }}
+              >
+                <div
+                  style={{
+                    padding: "21px",
+                    borderRadius: "18px",
+                    background: "rgba(255,255,255,0.035)",
+                    border: "1px solid rgba(255,255,255,0.075)",
+                  }}
+                >
+                  <div style={{ color: "var(--muted)", fontSize: "13px", marginBottom: "13px" }}>
+                    AVAILABLE CREDITS
+                  </div>
+                  <div style={{ fontSize: "clamp(28px, 4vw, 38px)", fontWeight: 750, letterSpacing: "-0.04em" }}>
+                    {profileLoading ? "—" : profile ? profile.credits.toLocaleString() : "—"}
+                  </div>
+                  <div style={{ color: "var(--subtle)", fontSize: "12px", marginTop: "7px" }}>
+                    {profileLoading
+                      ? "Loading account balance"
+                      : profile
+                        ? "Credits available in your account"
+                        : "Account balance unavailable"}
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    padding: "21px",
+                    borderRadius: "18px",
+                    background: "rgba(255,255,255,0.035)",
+                    border: "1px solid rgba(255,255,255,0.075)",
+                  }}
+                >
+                  <div style={{ color: "var(--muted)", fontSize: "13px", marginBottom: "13px" }}>
+                    ACCOUNT EMAIL
+                  </div>
+                  <div
+                    title={profile?.email ?? ""}
+                    style={{
+                      fontSize: "15px",
+                      fontWeight: 650,
+                      overflowWrap: "anywhere",
+                      minHeight: "38px",
+                      display: "flex",
+                      alignItems: "center",
+                    }}
+                  >
+                    {profileLoading ? "Loading..." : profile?.email || "Not available"}
+                  </div>
+                  <div style={{ color: "var(--subtle)", fontSize: "12px", marginTop: "7px" }}>
+                    Your signed-in account
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    padding: "21px",
+                    borderRadius: "18px",
+                    background: "rgba(255,255,255,0.035)",
+                    border: "1px solid rgba(255,255,255,0.075)",
+                  }}
+                >
+                  <div style={{ color: "var(--muted)", fontSize: "13px", marginBottom: "13px" }}>
+                    FREE TRIAL
+                  </div>
+                  <div style={{ fontSize: "17px", fontWeight: 700, minHeight: "38px", display: "flex", alignItems: "center" }}>
+                    {profileLoading
+                      ? "Loading..."
+                      : profile
+                        ? profile.free_trial_used
+                          ? "Already used"
+                          : "Available"
+                        : "Not available"}
+                  </div>
+                  <div style={{ color: "var(--subtle)", fontSize: "12px", marginTop: "7px" }}>
+                    Based on your account status
+                  </div>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: "14px",
+                  marginTop: "22px",
+                  paddingTop: "19px",
+                  borderTop: "1px solid rgba(255,255,255,0.08)",
+                }}
+              >
+                <span style={{ color: "var(--muted)", fontSize: "13px" }}>
+                  Choose a tool below and keep creating.
+                </span>
+                <a
+                  href="#tools"
+                  style={{
+                    color: "var(--lime)",
+                    textDecoration: "none",
+                    fontSize: "13px",
+                    fontWeight: 700,
+                  }}
+                >
+                  Browse all tools <span aria-hidden="true">↗</span>
+                </a>
+              </div>
+            </div>
+          </section>
+        )}
 
         <section className="tools-section" id="tools">
           <div className="container">
